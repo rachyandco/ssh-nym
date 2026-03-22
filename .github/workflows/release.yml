@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    name: Build & package
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl tools
+        run: sudo apt-get install -y musl-tools
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Cache build artifacts
+        uses: actions/cache@v4
+        with:
+          path: target/
+          key: ${{ runner.os }}-target-musl-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-target-musl-
+
+      - name: Extract version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build static binary (musl)
+        run: cargo build --release --target x86_64-unknown-linux-musl
+
+      - name: Strip binary
+        run: strip target/x86_64-unknown-linux-musl/release/ssh-nym
+
+      - name: Install dpkg-deb
+        run: sudo apt-get install -y dpkg
+
+      - name: Build .deb packages
+        run: ./build-deb.sh ${{ steps.version.outputs.version }}
+
+      - name: Rename binary for upload
+        run: |
+          cp target/x86_64-unknown-linux-musl/release/ssh-nym \
+             target/deb/ssh-nym_${{ steps.version.outputs.version }}_x86_64-linux-musl
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2.3.2
+        with:
+          name: ssh-nym ${{ github.ref_name }}
+          body: |
+            ## Install
+
+            **Client** (the machine you SSH *from* — no extra dependencies):
+            ```bash
+            sudo dpkg -i ssh-nym-client_${{ steps.version.outputs.version }}_amd64.deb
+            ```
+
+            **Server** (the machine you want to reach — requires openssh-server):
+            ```bash
+            sudo dpkg -i ssh-nym-server_${{ steps.version.outputs.version }}_amd64.deb
+            sudo systemctl enable --now ssh-nym
+            ```
+
+            Or grab the raw static binary (`ssh-nym_*_x86_64-linux-musl`) and place it in `/usr/bin/`.
+
+            See [README](README.md) for full setup instructions.
+          files: |
+            target/deb/ssh-nym-client_${{ steps.version.outputs.version }}_amd64.deb
+            target/deb/ssh-nym-server_${{ steps.version.outputs.version }}_amd64.deb
+            target/deb/ssh-nym_${{ steps.version.outputs.version }}_x86_64-linux-musl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
